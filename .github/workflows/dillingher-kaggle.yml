@@ -1,0 +1,78 @@
+name: Dillingher Kaggle bridge
+on:
+  workflow_dispatch:
+    inputs:
+      operation:
+        description: Operation
+        required: true
+        type: choice
+        options:
+          - status
+          - prepare-models
+          - save-worker
+          - run-worker
+permissions:
+  contents: read
+concurrency:
+  group: dillingher-kaggle
+  cancel-in-progress: false
+jobs:
+  bridge:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      OPERATION: ${{ inputs.operation }}
+      PREP: sebastianzoth/dillingher-preparar-modelos
+      WORKER: sebastianzoth/dillingher-video
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install official Kaggle CLI
+        run: python -m pip install kaggle
+      - name: Fetch notebook and prepare metadata
+        if: inputs.operation != 'status'
+        run: |
+          set -euo pipefail
+          mkdir -p submission
+          python - <<'PY'
+          import os, json, pathlib, urllib.request
+          prep = os.environ['OPERATION'] == 'prepare-models'
+          filename = 'Dillingher_Preparar_Modelos.ipynb' if prep else 'Dillingher_Kaggle_Worker.ipynb'
+          url = 'https://raw.githubusercontent.com/sebastisnzoth/facefusion/arena/cb0ed1ca-facefusion/notebooks/' + filename
+          data = urllib.request.urlopen(url, timeout=60).read()
+          nb = json.loads(data)
+          assert nb['nbformat'] == 4
+          for c in nb['cells']:
+              if c['cell_type'] == 'code':
+                  compile(''.join(c['source']), filename, 'exec')
+          p = pathlib.Path('submission')
+          (p / filename).write_bytes(data)
+          meta = dict(id=os.environ['PREP' if prep else 'WORKER'], title='Dillingher Preparar Modelos' if prep else 'Dillingher Video', code_file=filename, language='python', kernel_type='notebook', is_private=True, enable_gpu=not prep, enable_internet=True, dataset_sources=[], competition_sources=[], kernel_sources=[] if prep else [os.environ['PREP']], model_sources=[])
+          (p/'kernel-metadata.json').write_text(json.dumps(meta, indent=2))
+          PY
+      - name: Execute authorized Kaggle operation
+        env:
+          KAGGLE_API_TOKEN: ${{ secrets.KAGGLE_API_TOKEN }}
+        run: |
+          set -euo pipefail
+          test -n "$KAGGLE_API_TOKEN" || { echo 'Missing repository secret KAGGLE_API_TOKEN'; exit 1; }
+          case "$OPERATION" in
+            status)
+              kaggle kernels status "$PREP" || true
+              kaggle kernels status "$WORKER"
+              ;;
+            prepare-models)
+              kaggle kernels push -p submission
+              ;;
+            save-worker)
+              kaggle kernels push -p submission --no-run
+              ;;
+            run-worker)
+              kaggle kernels status "$PREP" | tee /tmp/prep-status
+              grep -Eiq '(^|[^a-z])complete([^a-z]|$)' /tmp/prep-status || { echo 'Model preparation not complete'; exit 1; }
+              kaggle kernels files "$PREP" --page-size 100 | tee /tmp/prep-files
+              grep -q 'dillingher_model_cache' /tmp/prep-files || { echo 'Model cache missing'; exit 1; }
+              kaggle kernels push -p submission --accelerator NvidiaTeslaT4
+              ;;
+          esac

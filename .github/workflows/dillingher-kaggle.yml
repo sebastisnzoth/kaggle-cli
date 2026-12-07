@@ -2,7 +2,7 @@ name: Dillingher Kaggle bridge
 on:
   push:
     branches: [main]
-    paths: ['.github/dillingher/prepare-request.txt']
+    paths: ['.github/dillingher/prepare-request.txt', '.github/dillingher/status-request.txt']
   workflow_dispatch:
     inputs:
       operation:
@@ -24,7 +24,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     env:
-      OPERATION: ${{ inputs.operation || 'prepare-models' }}
+      OPERATION: ${{ inputs.operation || (contains(github.event.head_commit.message, 'DILLINGHER status') && 'status' || 'prepare-models') }}
       PREP: sebastianzoth/dillingher-preparar-modelos
       WORKER: sebastianzoth/dillingher-video
     steps:
@@ -36,7 +36,7 @@ jobs:
           python -m pip install kaggle six
           python -c "import six; print('six OK')"
       - name: Fetch notebook and prepare metadata
-        if: github.event_name == 'push' || inputs.operation != 'status'
+        if: env.OPERATION != 'status'
         run: |
           set -euo pipefail
           mkdir -p submission
@@ -85,7 +85,8 @@ jobs:
           case "$OPERATION" in
             status)
               kaggle kernels status "$WORKER"
-              kaggle kernels status "$PREP" || echo "Preparation notebook not available"
+              kaggle kernels status "$PREP"
+              kaggle kernels files "$PREP" --page-size 10 || echo "No outputs available yet"
               ;;
             prepare-models)
               kaggle kernels push -p submission

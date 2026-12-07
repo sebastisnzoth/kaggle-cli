@@ -31,7 +31,7 @@ jobs:
       - name: Install official Kaggle CLI
         run: |
           python -m pip install kaggle six
-          python -c "import six; from kaggle.cli import main; print('Kaggle CLI imports OK')"
+          python -c "import six; print('six OK')"
       - name: Fetch notebook and prepare metadata
         if: inputs.operation != 'status'
         run: |
@@ -53,16 +53,36 @@ jobs:
           meta = dict(id=os.environ['PREP' if prep else 'WORKER'], title='Dillingher Preparar Modelos' if prep else 'Dillingher Video', code_file=filename, language='python', kernel_type='notebook', is_private=True, enable_gpu=not prep, enable_internet=True, dataset_sources=[], competition_sources=[], kernel_sources=[] if prep else [os.environ['PREP']], model_sources=[])
           (p/'kernel-metadata.json').write_text(json.dumps(meta, indent=2))
           PY
+      - name: Configure and validate Kaggle authentication
+        env:
+          KAGGLE_API_TOKEN: ${{ secrets.KAGGLE_API_TOKEN }}
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import os, pathlib
+          token = os.environ.get('KAGGLE_API_TOKEN','').strip()
+          if not token:
+              raise SystemExit('Missing repository secret KAGGLE_API_TOKEN')
+          if any(c.isspace() for c in token) or token.startswith(('export ', '{')):
+              raise SystemExit('Secret must contain only the official Kaggle API token, not a command or JSON')
+          p = pathlib.Path.home()/'.kaggle'
+          p.mkdir(mode=0o700, exist_ok=True)
+          f = p/'access_token'
+          f.touch(mode=0o600)
+          f.chmod(0o600)
+          f.write_text(token)
+          PY
+          kaggle kernels list -m --page-size 1
       - name: Execute authorized Kaggle operation
         env:
           KAGGLE_API_TOKEN: ${{ secrets.KAGGLE_API_TOKEN }}
         run: |
           set -euo pipefail
-          test -n "$KAGGLE_API_TOKEN" || { echo 'Missing repository secret KAGGLE_API_TOKEN'; exit 1; }
+          export KAGGLE_API_TOKEN="$(cat "$HOME/.kaggle/access_token")"
           case "$OPERATION" in
             status)
-              kaggle kernels status "$PREP" || true
               kaggle kernels status "$WORKER"
+              kaggle kernels status "$PREP" || echo "Preparation notebook not available"
               ;;
             prepare-models)
               kaggle kernels push -p submission
